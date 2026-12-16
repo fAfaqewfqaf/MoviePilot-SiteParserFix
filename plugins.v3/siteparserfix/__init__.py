@@ -38,9 +38,9 @@ class SiteParserFix(_PluginBase):
     # 插件描述
     plugin_desc = "執行階段修復 TorrentLeech 工作階段 Cookie 衝突，以及 IPTorrents schema、新版資料頁與做種分佈解析。"
     # 插件圖標
-    plugin_icon = "statistic.png"
+    plugin_icon = "https://raw.githubusercontent.com/fAfaqewfqaf/MoviePilot-SiteParserFix/main/icons/siteparserfix.svg"
     # 插件版本
-    plugin_version = "1.0.1"
+    plugin_version = "1.0.2"
     # 插件作者
     plugin_author = "fAfaqewfqaf"
     # 作者主頁
