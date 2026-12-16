@@ -33,23 +33,23 @@ def _capture_originals() -> None:
 
 
 class SiteParserFix(_PluginBase):
-    # 插件名称
-    plugin_name = "PT站点统计修复 (TL/IPT)"
+    # 插件名稱
+    plugin_name = "PT 站點統計修復 (TL/IPT)"
     # 插件描述
-    plugin_desc = "运行时修复 TorrentLeech 会话 Cookie 冲突与 IPTorrents schema 及新版页面统计/做种分布解析。"
-    # 插件图标
+    plugin_desc = "執行階段修復 TorrentLeech 工作階段 Cookie 衝突，以及 IPTorrents schema、新版資料頁與做種分佈解析。"
+    # 插件圖標
     plugin_icon = "statistic.png"
     # 插件版本
-    plugin_version = "1.0.0"
+    plugin_version = "1.0.1"
     # 插件作者
     plugin_author = "fAfaqewfqaf"
-    # 作者主页
+    # 作者主頁
     author_url = "https://github.com/fAfaqewfqaf/MoviePilot-SiteParserFix"
-    # 插件配置项ID前缀
+    # 插件配置項 ID 前綴
     plugin_config_prefix = "siteparserfix_"
-    # 加载顺序
+    # 加載順序
     plugin_order = 1
-    # 可使用的用户级别
+    # 可使用的用戶級別
     auth_level = 1
 
     _enabled: bool = False
@@ -78,13 +78,13 @@ class SiteParserFix(_PluginBase):
             applied.append("IPT Schema (Ipt -> IPTorrents)")
         if self._fix_tl_session:
             self._apply_tl_session_fix()
-            applied.append("TorrentLeech Session Cookie")
+            applied.append("TorrentLeech 工作階段 Cookie")
         if self._fix_ipt_parser:
             self._apply_ipt_parser_fix()
-            applied.append("IPT Profile/Seeding/做種分佈/No-404")
+            applied.append("IPT 個人資料頁／做種分佈／免 404")
 
         self._active_patches = applied
-        logger.info(f"[SiteParserFix] 已启用内存补丁: {', '.join(applied) if applied else '无'}")
+        logger.info(f"[PT 站點統計修復] 已啟用記憶體補丁：{', '.join(applied) if applied else '無'}")
 
     @staticmethod
     def _apply_ipt_schema_fix() -> None:
@@ -242,7 +242,7 @@ class SiteParserFix(_PluginBase):
                                 "content": [
                                     {
                                         "component": "VSwitch",
-                                        "props": {"model": "enabled", "label": "启用插件"},
+                                        "props": {"model": "enabled", "label": "啟用插件"},
                                     }
                                 ],
                             },
@@ -252,7 +252,7 @@ class SiteParserFix(_PluginBase):
                                 "content": [
                                     {
                                         "component": "VSwitch",
-                                        "props": {"model": "fix_ipt_schema", "label": "修复 IPT Schema"},
+                                        "props": {"model": "fix_ipt_schema", "label": "修復 IPT Schema"},
                                     }
                                 ],
                             },
@@ -262,7 +262,7 @@ class SiteParserFix(_PluginBase):
                                 "content": [
                                     {
                                         "component": "VSwitch",
-                                        "props": {"model": "fix_tl_session", "label": "修复 TL 会话 Cookie"},
+                                        "props": {"model": "fix_tl_session", "label": "修復 TL 工作階段 Cookie"},
                                     }
                                 ],
                             },
@@ -272,7 +272,7 @@ class SiteParserFix(_PluginBase):
                                 "content": [
                                     {
                                         "component": "VSwitch",
-                                        "props": {"model": "fix_ipt_parser", "label": "修复 IPT 详情与做种分布"},
+                                        "props": {"model": "fix_ipt_parser", "label": "修復 IPT 詳情與做種分佈"},
                                     }
                                 ],
                             },
@@ -290,7 +290,7 @@ class SiteParserFix(_PluginBase):
                                         "props": {
                                             "type": "info",
                                             "variant": "tonal",
-                                            "text": "通过内存热补丁修复 TorrentLeech 与 IPTorrents 的站点统计与做种分布解析，无需修改核心镜像文件。",
+                                            "text": "透過記憶體熱補丁修復 TorrentLeech 與 IPTorrents 的站點統計與做種分佈解析，無需修改核心映像檔。",
                                         },
                                     }
                                 ],
@@ -308,13 +308,13 @@ class SiteParserFix(_PluginBase):
 
     def get_page(self) -> List[dict]:
         if not self._enabled:
-            msg = "插件未启用，当前使用 MoviePilot 原生解析器。"
+            msg = "插件目前未啟用，使用 MoviePilot 原生解析器。"
             alert_type = "warning"
         elif self._active_patches:
-            msg = f"已激活修复模块：{', '.join(self._active_patches)}"
+            msg = f"已啟用修復模組：{', '.join(self._active_patches)}"
             alert_type = "success"
         else:
-            msg = "插件已启用，但未勾选任何修复项。"
+            msg = "插件已啟用，但尚未勾選任何修復項目。"
             alert_type = "info"
         return [
             {
