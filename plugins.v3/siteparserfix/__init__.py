@@ -1,7 +1,10 @@
+from datetime import datetime
 from functools import wraps
+import threading
 from typing import Any, Dict, List, Optional, Tuple
 
 from lxml import etree
+import pytz
 
 from app.foundation import size as size_tools
 from app.foundation import temporal as time_tools
@@ -11,10 +14,14 @@ from app.modules.indexer.parser import SitePage
 from app.modules.indexer.parser.ipt import IptSiteUserInfo
 from app.modules.indexer.parser.torrent_leech import TorrentLeechSiteUserInfo
 from app.plugins import _PluginBase
+from app.schemas.types import NotificationType
+from app.sdk.config import settings
 from app.sdk.logging import logger
 
 # Store original unbound methods once across plugin reloads so disable/uninstall restores stock behavior cleanly.
 _ORIG: Dict[str, Any] = {}
+_FAILSAFE_LOCK = threading.Lock()
+_STRUCTURAL_ERRORS = (AttributeError, TypeError, KeyError, NameError, ImportError)
 
 
 def _unwrap_orig(fn: Any) -> Any:
@@ -49,7 +56,7 @@ class SiteParserFix(_PluginBase):
     # 插件圖標
     plugin_icon = "https://raw.githubusercontent.com/fAfaqewfqaf/MoviePilot-SiteParserFix/main/icons/siteparserfix.png"
     # 插件版本
-    plugin_version = "1.0.4"
+    plugin_version = "1.0.5"
     # 插件作者
     plugin_author = "fAfaqewfqaf"
     # 作者主頁
@@ -66,10 +73,69 @@ class SiteParserFix(_PluginBase):
     _fix_tl_session: bool = True
     _fix_ipt_parser: bool = True
     _active_patches: List[str] = []
+    _failsafe_tripped: bool = False
+
+    def _current_config(self) -> Dict[str, Any]:
+        return {
+            "enabled": self._enabled,
+            "fix_ipt_schema": self._fix_ipt_schema,
+            "fix_tl_session": self._fix_tl_session,
+            "fix_ipt_parser": self._fix_ipt_parser,
+        }
+
+    def _restore_all_patches(self) -> None:
+        if "indexer_refresh" in _ORIG:
+            IndexerModule.refresh_userdata = _ORIG["indexer_refresh"]  # type: ignore[method-assign]
+        if "tl_site_page" in _ORIG:
+            TorrentLeechSiteUserInfo._parse_site_page = _ORIG["tl_site_page"]  # type: ignore[method-assign]
+        if "tl_detail" in _ORIG:
+            TorrentLeechSiteUserInfo._parse_user_detail_info = _ORIG["tl_detail"]  # type: ignore[method-assign]
+        if "ipt_site_page" in _ORIG:
+            IptSiteUserInfo._parse_site_page = _ORIG["ipt_site_page"]  # type: ignore[method-assign]
+        if "ipt_detail" in _ORIG:
+            IptSiteUserInfo._parse_user_detail_info = _ORIG["ipt_detail"]  # type: ignore[method-assign]
+        if "ipt_seeding" in _ORIG:
+            IptSiteUserInfo._parse_user_torrent_seeding_info = _ORIG["ipt_seeding"]  # type: ignore[method-assign]
+        self._active_patches = []
+
+    def _trigger_failsafe(self, reason: str) -> None:
+        with _FAILSAFE_LOCK:
+            if self._failsafe_tripped:
+                return
+            self._failsafe_tripped = True
+
+        logger.error(f"[PT 站點統計修復] {reason}，啟動 Fail-Safe 自動還原並關閉插件。")
+        try:
+            self._restore_all_patches()
+        except Exception as err:
+            logger.error(f"[PT 站點統計修復] Fail-Safe 還原原始解析器失敗：{err}")
+
+        self._enabled = False
+        try:
+            self.update_config(self._current_config())
+        except Exception as err:
+            logger.error(f"[PT 站點統計修復] Fail-Safe 持久化開關狀態失敗：{err}")
+
+        now_str = datetime.now(tz=pytz.timezone(settings.TZ)).strftime("%Y-%m-%d %H:%M:%S")
+        self.save_data("last_error", f"{now_str}｜{reason}")
+        try:
+            self.post_message(
+                mtype=NotificationType.Plugin,
+                title=f"⚠️ {self.plugin_name} 已觸發 Fail-Safe 自動停用",
+                text=(
+                    f"原因：{reason}\n時間：{now_str}\n\n"
+                    "已自動還原受影響的修改並關閉插件，以保護 MoviePilot 本體正常運作。"
+                    "請檢查版本相容性後再手動重新啟用。"
+                ),
+            )
+        except Exception as err:
+            logger.warning(f"[PT 站點統計修復] Fail-Safe 通知推播失敗：{err}")
 
     def init_plugin(self, config: Optional[dict] = None) -> None:
-        _capture_originals()
-        self.stop_service()
+        try:
+            self._restore_all_patches()
+        except Exception:
+            self._active_patches = []
 
         if config is not None:
             self._enabled = bool(config.get("enabled", False))
@@ -78,45 +144,62 @@ class SiteParserFix(_PluginBase):
             self._fix_ipt_parser = bool(config.get("fix_ipt_parser", True))
 
         if not self._enabled:
+            try:
+                _capture_originals()
+            except Exception:
+                pass
             self._active_patches = []
             return
 
-        applied: List[str] = []
-        if self._fix_ipt_schema:
-            self._apply_ipt_schema_fix()
-            applied.append("IPT Schema (Ipt -> IPTorrents)")
-        if self._fix_tl_session:
-            self._apply_tl_session_fix()
-            applied.append("TorrentLeech 工作階段 Cookie")
-        if self._fix_ipt_parser:
-            self._apply_ipt_parser_fix()
-            applied.append("IPT 個人資料頁／做種分佈／免 404")
+        self._failsafe_tripped = False
+        try:
+            _capture_originals()
+            for key in ("indexer_refresh", "tl_site_page", "tl_detail", "ipt_site_page", "ipt_detail", "ipt_seeding"):
+                if not callable(_ORIG.get(key)):
+                    raise AttributeError(f"目標解析方法 {key} 不可用或非可呼叫物件")
 
-        self._active_patches = applied
-        logger.info(f"[PT 站點統計修復] 已啟用記憶體補丁：{', '.join(applied) if applied else '無'}")
+            applied: List[str] = []
+            if self._fix_ipt_schema:
+                self._apply_ipt_schema_fix()
+                applied.append("IPT Schema (Ipt -> IPTorrents)")
+            if self._fix_tl_session:
+                self._apply_tl_session_fix()
+                applied.append("TorrentLeech 工作階段 Cookie")
+            if self._fix_ipt_parser:
+                self._apply_ipt_parser_fix()
+                applied.append("IPT 個人資料頁／做種分佈／免 404")
 
-    @staticmethod
-    def _apply_ipt_schema_fix() -> None:
+            self._active_patches = applied
+            self.save_data("last_error", "")
+            logger.info(f"[PT 站點統計修復] 已啟用記憶體補丁：{', '.join(applied) if applied else '無'}")
+        except Exception as err:
+            self._trigger_failsafe(f"啟動套用補丁失敗（可能與目前 MoviePilot 版本不相容）：{err}")
+
+    def _apply_ipt_schema_fix(self) -> None:
         orig_refresh = _ORIG["indexer_refresh"]
+        plugin_ref = self
 
         @wraps(orig_refresh)
         def wrapped_refresh(mod_self: Any, site: dict[str, Any]) -> Any:
-            if isinstance(site, dict) and site.get("schema") == "Ipt":
-                has_exact = any(
-                    getattr(sc, "schema", None) and sc.schema.value == "Ipt"
-                    for sc in getattr(mod_self, "_site_schemas", [])
-                )
-                if not has_exact:
-                    site = {**site, "schema": "IPTorrents"}
+            try:
+                if isinstance(site, dict) and site.get("schema") == "Ipt":
+                    has_exact = any(
+                        getattr(sc, "schema", None) and sc.schema.value == "Ipt"
+                        for sc in getattr(mod_self, "_site_schemas", [])
+                    )
+                    if not has_exact:
+                        site = {**site, "schema": "IPTorrents"}
+            except _STRUCTURAL_ERRORS as err:
+                plugin_ref._trigger_failsafe(f"IPT Schema 補丁執行階段結構異常：{err}")
             return orig_refresh(mod_self, site)
 
         wrapped_refresh._siteparserfix_wrapped = True  # type: ignore[attr-defined]
         IndexerModule.refresh_userdata = wrapped_refresh  # type: ignore[method-assign]
 
-    @staticmethod
-    def _apply_tl_session_fix() -> None:
+    def _apply_tl_session_fix(self) -> None:
         orig_site_page = _ORIG["tl_site_page"]
         orig_detail = _ORIG["tl_detail"]
+        plugin_ref = self
 
         def _clear_session_cookies(parser_self: Any) -> None:
             ru = getattr(parser_self, "_request_utils", None)
@@ -127,11 +210,17 @@ class SiteParserFix(_PluginBase):
         @wraps(orig_site_page)
         def wrapped_site_page(parser_self: Any, html_text: SitePage) -> None:
             orig_site_page(parser_self, html_text)
-            _clear_session_cookies(parser_self)
+            try:
+                _clear_session_cookies(parser_self)
+            except _STRUCTURAL_ERRORS as err:
+                plugin_ref._trigger_failsafe(f"TorrentLeech 站點頁 Cookie 清理結構異常：{err}")
 
         @wraps(orig_detail)
         def wrapped_detail(parser_self: Any, html_text: str) -> None:
-            _clear_session_cookies(parser_self)
+            try:
+                _clear_session_cookies(parser_self)
+            except _STRUCTURAL_ERRORS as err:
+                plugin_ref._trigger_failsafe(f"TorrentLeech 資料頁 Cookie 清理結構異常：{err}")
             orig_detail(parser_self, html_text)
 
         wrapped_site_page._siteparserfix_wrapped = True  # type: ignore[attr-defined]
@@ -139,24 +228,28 @@ class SiteParserFix(_PluginBase):
         TorrentLeechSiteUserInfo._parse_site_page = wrapped_site_page  # type: ignore[method-assign]
         TorrentLeechSiteUserInfo._parse_user_detail_info = wrapped_detail  # type: ignore[method-assign]
 
-    @staticmethod
-    def _apply_ipt_parser_fix() -> None:
+    def _apply_ipt_parser_fix(self) -> None:
         orig_site_page = _ORIG["ipt_site_page"]
         orig_detail = _ORIG["ipt_detail"]
         orig_seeding = _ORIG["ipt_seeding"]
+        plugin_ref = self
 
         @wraps(orig_site_page)
         def wrapped_site_page(parser_self: Any, html_text: SitePage) -> None:
             orig_site_page(parser_self, html_text)
-            parser_self._user_traffic_page = None
-            parser_self._user_mail_unread_page = None
-            parser_self._sys_mail_unread_page = None
+            try:
+                parser_self._user_traffic_page = None
+                parser_self._user_mail_unread_page = None
+                parser_self._sys_mail_unread_page = None
+            except _STRUCTURAL_ERRORS as err:
+                plugin_ref._trigger_failsafe(f"IPT 站點頁欄位清除結構異常：{err}")
 
         @wraps(orig_detail)
         def wrapped_detail(parser_self: Any, html_text: str) -> None:
-            html = etree.HTML(html_text)
+            html = None
             matched_any = False
             try:
+                html = etree.HTML(html_text)
                 if DomUtils.has_child_elements(html):
                     upf_class = html.xpath('string(//span[contains(@class, "upf-class")])').strip()
                     if upf_class:
@@ -166,6 +259,9 @@ class SiteParserFix(_PluginBase):
                     if joined_dt:
                         parser_self.join_at = time_tools.normalize_datetime(joined_dt[0].split("T")[0])
                         matched_any = True
+            except _STRUCTURAL_ERRORS as err:
+                matched_any = False
+                plugin_ref._trigger_failsafe(f"IPT 資料頁解析補丁結構異常：{err}")
             finally:
                 if html is not None:
                     del html
@@ -174,8 +270,9 @@ class SiteParserFix(_PluginBase):
 
         @wraps(orig_seeding)
         def wrapped_seeding(parser_self: Any, html_text: str, multi_page: bool = False) -> Optional[str]:
-            html = etree.HTML(html_text)
+            html = None
             try:
+                html = etree.HTML(html_text)
                 if not DomUtils.has_child_elements(html):
                     return None
                 if not multi_page:
@@ -223,6 +320,8 @@ class SiteParserFix(_PluginBase):
                                 return f"peers?{qs}" if ("u=" in qs or not uid) else f"peers?u={uid}&{qs}"
                             return href
                     return None
+            except _STRUCTURAL_ERRORS as err:
+                plugin_ref._trigger_failsafe(f"IPT 做種分佈補丁結構異常：{err}")
             finally:
                 if html is not None:
                     del html
@@ -327,6 +426,7 @@ class SiteParserFix(_PluginBase):
         }
 
     def get_page(self) -> List[dict]:
+        last_error = str(self.get_data("last_error") or "")
         if not self._enabled:
             msg = "插件目前未啟用，使用 MoviePilot 原生解析器。"
             alert_type = "warning"
@@ -336,7 +436,20 @@ class SiteParserFix(_PluginBase):
         else:
             msg = "插件已啟用，但尚未勾選任何修復項目。"
             alert_type = "info"
-        return [
+        content: List[dict] = []
+        if last_error:
+            content.append(
+                {
+                    "component": "VAlert",
+                    "props": {
+                        "type": "error",
+                        "variant": "tonal",
+                        "class": "mb-2",
+                        "text": f"Fail-Safe 已觸發並自動關閉插件：{last_error}",
+                    },
+                }
+            )
+        content.append(
             {
                 "component": "VAlert",
                 "props": {
@@ -345,19 +458,8 @@ class SiteParserFix(_PluginBase):
                     "text": msg,
                 },
             }
-        ]
+        )
+        return content
 
     def stop_service(self) -> None:
-        if "indexer_refresh" in _ORIG:
-            IndexerModule.refresh_userdata = _ORIG["indexer_refresh"]  # type: ignore[method-assign]
-        if "tl_site_page" in _ORIG:
-            TorrentLeechSiteUserInfo._parse_site_page = _ORIG["tl_site_page"]  # type: ignore[method-assign]
-        if "tl_detail" in _ORIG:
-            TorrentLeechSiteUserInfo._parse_user_detail_info = _ORIG["tl_detail"]  # type: ignore[method-assign]
-        if "ipt_site_page" in _ORIG:
-            IptSiteUserInfo._parse_site_page = _ORIG["ipt_site_page"]  # type: ignore[method-assign]
-        if "ipt_detail" in _ORIG:
-            IptSiteUserInfo._parse_user_detail_info = _ORIG["ipt_detail"]  # type: ignore[method-assign]
-        if "ipt_seeding" in _ORIG:
-            IptSiteUserInfo._parse_user_torrent_seeding_info = _ORIG["ipt_seeding"]  # type: ignore[method-assign]
-        self._active_patches = []
+        self._restore_all_patches()
