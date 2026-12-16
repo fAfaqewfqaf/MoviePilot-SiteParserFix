@@ -1,0 +1,343 @@
+from functools import wraps
+from typing import Any, Dict, List, Optional, Tuple
+
+from lxml import etree
+
+from app.foundation import size as size_tools
+from app.foundation import temporal as time_tools
+from app.foundation.dom import DomUtils
+from app.modules.indexer import IndexerModule
+from app.modules.indexer.parser import SitePage
+from app.modules.indexer.parser.ipt import IptSiteUserInfo
+from app.modules.indexer.parser.torrent_leech import TorrentLeechSiteUserInfo
+from app.plugins import _PluginBase
+from app.sdk.logging import logger
+
+# Store original unbound methods once across plugin reloads so disable/uninstall restores stock behavior cleanly.
+_ORIG: Dict[str, Any] = {}
+
+
+def _capture_originals() -> None:
+    if "indexer_refresh" not in _ORIG:
+        _ORIG["indexer_refresh"] = IndexerModule.refresh_userdata
+    if "tl_site_page" not in _ORIG:
+        _ORIG["tl_site_page"] = TorrentLeechSiteUserInfo._parse_site_page
+    if "tl_detail" not in _ORIG:
+        _ORIG["tl_detail"] = TorrentLeechSiteUserInfo._parse_user_detail_info
+    if "ipt_site_page" not in _ORIG:
+        _ORIG["ipt_site_page"] = IptSiteUserInfo._parse_site_page
+    if "ipt_detail" not in _ORIG:
+        _ORIG["ipt_detail"] = IptSiteUserInfo._parse_user_detail_info
+    if "ipt_seeding" not in _ORIG:
+        _ORIG["ipt_seeding"] = IptSiteUserInfo._parse_user_torrent_seeding_info
+
+
+class SiteParserFix(_PluginBase):
+    # 插件名称
+    plugin_name = "PT站点统计修复 (TL/IPT)"
+    # 插件描述
+    plugin_desc = "运行时修复 TorrentLeech 会话 Cookie 冲突与 IPTorrents schema 及新版页面统计/做种分布解析。"
+    # 插件图标
+    plugin_icon = "statistic.png"
+    # 插件版本
+    plugin_version = "1.0.0"
+    # 插件作者
+    plugin_author = "fAfaqewfqaf"
+    # 作者主页
+    author_url = "https://github.com/fAfaqewfqaf/MoviePilot-SiteParserFix"
+    # 插件配置项ID前缀
+    plugin_config_prefix = "siteparserfix_"
+    # 加载顺序
+    plugin_order = 1
+    # 可使用的用户级别
+    auth_level = 1
+
+    _enabled: bool = False
+    _fix_ipt_schema: bool = True
+    _fix_tl_session: bool = True
+    _fix_ipt_parser: bool = True
+    _active_patches: List[str] = []
+
+    def init_plugin(self, config: Optional[dict] = None) -> None:
+        _capture_originals()
+        self.stop_service()
+
+        if config is not None:
+            self._enabled = bool(config.get("enabled", False))
+            self._fix_ipt_schema = bool(config.get("fix_ipt_schema", True))
+            self._fix_tl_session = bool(config.get("fix_tl_session", True))
+            self._fix_ipt_parser = bool(config.get("fix_ipt_parser", True))
+
+        if not self._enabled:
+            self._active_patches = []
+            return
+
+        applied: List[str] = []
+        if self._fix_ipt_schema:
+            self._apply_ipt_schema_fix()
+            applied.append("IPT Schema (Ipt -> IPTorrents)")
+        if self._fix_tl_session:
+            self._apply_tl_session_fix()
+            applied.append("TorrentLeech Session Cookie")
+        if self._fix_ipt_parser:
+            self._apply_ipt_parser_fix()
+            applied.append("IPT Profile/Seeding/做種分佈/No-404")
+
+        self._active_patches = applied
+        logger.info(f"[SiteParserFix] 已启用内存补丁: {', '.join(applied) if applied else '无'}")
+
+    @staticmethod
+    def _apply_ipt_schema_fix() -> None:
+        orig_refresh = _ORIG["indexer_refresh"]
+
+        @wraps(orig_refresh)
+        def wrapped_refresh(mod_self: Any, site: dict[str, Any]) -> Any:
+            if isinstance(site, dict) and site.get("schema") == "Ipt":
+                has_exact = any(
+                    getattr(sc, "schema", None) and sc.schema.value == "Ipt"
+                    for sc in getattr(mod_self, "_site_schemas", [])
+                )
+                if not has_exact:
+                    site = {**site, "schema": "IPTorrents"}
+            return orig_refresh(mod_self, site)
+
+        IndexerModule.refresh_userdata = wrapped_refresh  # type: ignore[method-assign]
+
+    @staticmethod
+    def _apply_tl_session_fix() -> None:
+        orig_site_page = _ORIG["tl_site_page"]
+        orig_detail = _ORIG["tl_detail"]
+
+        def _clear_session_cookies(parser_self: Any) -> None:
+            ru = getattr(parser_self, "_request_utils", None)
+            sess = getattr(ru, "_session", None) if ru else None
+            if sess is not None:
+                sess.cookies.clear()
+
+        @wraps(orig_site_page)
+        def wrapped_site_page(parser_self: Any, html_text: SitePage) -> None:
+            orig_site_page(parser_self, html_text)
+            _clear_session_cookies(parser_self)
+
+        @wraps(orig_detail)
+        def wrapped_detail(parser_self: Any, html_text: str) -> None:
+            _clear_session_cookies(parser_self)
+            orig_detail(parser_self, html_text)
+
+        TorrentLeechSiteUserInfo._parse_site_page = wrapped_site_page  # type: ignore[method-assign]
+        TorrentLeechSiteUserInfo._parse_user_detail_info = wrapped_detail  # type: ignore[method-assign]
+
+    @staticmethod
+    def _apply_ipt_parser_fix() -> None:
+        orig_site_page = _ORIG["ipt_site_page"]
+        orig_detail = _ORIG["ipt_detail"]
+        orig_seeding = _ORIG["ipt_seeding"]
+
+        @wraps(orig_site_page)
+        def wrapped_site_page(parser_self: Any, html_text: SitePage) -> None:
+            orig_site_page(parser_self, html_text)
+            parser_self._user_traffic_page = None
+            parser_self._user_mail_unread_page = None
+            parser_self._sys_mail_unread_page = None
+
+        @wraps(orig_detail)
+        def wrapped_detail(parser_self: Any, html_text: str) -> None:
+            html = etree.HTML(html_text)
+            matched_any = False
+            try:
+                if DomUtils.has_child_elements(html):
+                    upf_class = html.xpath('string(//span[contains(@class, "upf-class")])').strip()
+                    if upf_class:
+                        parser_self.user_level = upf_class
+                        matched_any = True
+                    joined_dt = html.xpath('//span[contains(., "Joined")]//time/@datetime')
+                    if joined_dt:
+                        parser_self.join_at = time_tools.normalize_datetime(joined_dt[0].split("T")[0])
+                        matched_any = True
+            finally:
+                if html is not None:
+                    del html
+            if not matched_any:
+                orig_detail(parser_self, html_text)
+
+        @wraps(orig_seeding)
+        def wrapped_seeding(parser_self: Any, html_text: str, multi_page: bool = False) -> Optional[str]:
+            html = etree.HTML(html_text)
+            try:
+                if not DomUtils.has_child_elements(html):
+                    return None
+                if not multi_page:
+                    parser_self._ipt_seeding_pages = 1
+                else:
+                    parser_self._ipt_seeding_pages = getattr(parser_self, "_ipt_seeding_pages", 1) + 1
+
+                rows = html.xpath('//table[.//th[contains(@class, "pr-c-torrent")]]//tbody/tr')
+                if rows:
+                    page_seeding = 0
+                    page_seeding_size = 0
+                    page_seeding_info: list[list[int]] = []
+                    for tr in rows:
+                        status = " ".join(tr.xpath('./td[@data-label="Status"]//text()')).strip().lower()
+                        if status != "seeding":
+                            continue
+                        page_seeding += 1
+                        size_txt = " ".join(
+                            tr.xpath('./td[@data-label="Torrent"]//span[contains(@class, "pr-sub")]/text()')
+                        ).strip()
+                        size = size_tools.parse_size(size_txt) if size_txt else 0
+                        page_seeding_size += size
+                        page_seeding_info.append([0, size])
+
+                    if not multi_page:
+                        parser_self.seeding = page_seeding
+                        parser_self.seeding_size = page_seeding_size
+                        parser_self.seeding_info = page_seeding_info
+                    else:
+                        parser_self.seeding += page_seeding
+                        parser_self.seeding_size += page_seeding_size
+                        parser_self.seeding_info.extend(page_seeding_info)
+
+                    if parser_self._ipt_seeding_pages < 20:
+                        next_links = html.xpath('//a[normalize-space()="Next"]/@href')
+                        if next_links:
+                            href = next_links[0].strip()
+                            if href.startswith("?"):
+                                qs = href[1:]
+                                return f"peers?{qs}" if "u=" in qs else f"peers?u={parser_self.userid}&{qs}"
+                            return href
+                    return None
+            finally:
+                if html is not None:
+                    del html
+            return orig_seeding(parser_self, html_text, multi_page=multi_page)
+
+        IptSiteUserInfo._parse_site_page = wrapped_site_page  # type: ignore[method-assign]
+        IptSiteUserInfo._parse_user_detail_info = wrapped_detail  # type: ignore[method-assign]
+        IptSiteUserInfo._parse_user_torrent_seeding_info = wrapped_seeding  # type: ignore[method-assign]
+
+    def get_state(self) -> bool:
+        return self._enabled
+
+    @staticmethod
+    def get_command() -> List[Dict[str, Any]]:
+        return []
+
+    def get_api(self) -> List[Dict[str, Any]]:
+        return []
+
+    def get_service(self) -> List[Dict[str, Any]]:
+        return []
+
+    def get_form(self) -> Tuple[List[dict], Dict[str, Any]]:
+        return [
+            {
+                "component": "VForm",
+                "content": [
+                    {
+                        "component": "VRow",
+                        "content": [
+                            {
+                                "component": "VCol",
+                                "props": {"cols": 12, "md": 3},
+                                "content": [
+                                    {
+                                        "component": "VSwitch",
+                                        "props": {"model": "enabled", "label": "启用插件"},
+                                    }
+                                ],
+                            },
+                            {
+                                "component": "VCol",
+                                "props": {"cols": 12, "md": 3},
+                                "content": [
+                                    {
+                                        "component": "VSwitch",
+                                        "props": {"model": "fix_ipt_schema", "label": "修复 IPT Schema"},
+                                    }
+                                ],
+                            },
+                            {
+                                "component": "VCol",
+                                "props": {"cols": 12, "md": 3},
+                                "content": [
+                                    {
+                                        "component": "VSwitch",
+                                        "props": {"model": "fix_tl_session", "label": "修复 TL 会话 Cookie"},
+                                    }
+                                ],
+                            },
+                            {
+                                "component": "VCol",
+                                "props": {"cols": 12, "md": 3},
+                                "content": [
+                                    {
+                                        "component": "VSwitch",
+                                        "props": {"model": "fix_ipt_parser", "label": "修复 IPT 详情与做种分布"},
+                                    }
+                                ],
+                            },
+                        ],
+                    },
+                    {
+                        "component": "VRow",
+                        "content": [
+                            {
+                                "component": "VCol",
+                                "props": {"cols": 12},
+                                "content": [
+                                    {
+                                        "component": "VAlert",
+                                        "props": {
+                                            "type": "info",
+                                            "variant": "tonal",
+                                            "text": "通过内存热补丁修复 TorrentLeech 与 IPTorrents 的站点统计与做种分布解析，无需修改核心镜像文件。",
+                                        },
+                                    }
+                                ],
+                            }
+                        ],
+                    },
+                ],
+            }
+        ], {
+            "enabled": False,
+            "fix_ipt_schema": True,
+            "fix_tl_session": True,
+            "fix_ipt_parser": True,
+        }
+
+    def get_page(self) -> List[dict]:
+        if not self._enabled:
+            msg = "插件未启用，当前使用 MoviePilot 原生解析器。"
+            alert_type = "warning"
+        elif self._active_patches:
+            msg = f"已激活修复模块：{', '.join(self._active_patches)}"
+            alert_type = "success"
+        else:
+            msg = "插件已启用，但未勾选任何修复项。"
+            alert_type = "info"
+        return [
+            {
+                "component": "VAlert",
+                "props": {
+                    "type": alert_type,
+                    "variant": "tonal",
+                    "text": msg,
+                },
+            }
+        ]
+
+    def stop_service(self) -> None:
+        if "indexer_refresh" in _ORIG:
+            IndexerModule.refresh_userdata = _ORIG["indexer_refresh"]  # type: ignore[method-assign]
+        if "tl_site_page" in _ORIG:
+            TorrentLeechSiteUserInfo._parse_site_page = _ORIG["tl_site_page"]  # type: ignore[method-assign]
+        if "tl_detail" in _ORIG:
+            TorrentLeechSiteUserInfo._parse_user_detail_info = _ORIG["tl_detail"]  # type: ignore[method-assign]
+        if "ipt_site_page" in _ORIG:
+            IptSiteUserInfo._parse_site_page = _ORIG["ipt_site_page"]  # type: ignore[method-assign]
+        if "ipt_detail" in _ORIG:
+            IptSiteUserInfo._parse_user_detail_info = _ORIG["ipt_detail"]  # type: ignore[method-assign]
+        if "ipt_seeding" in _ORIG:
+            IptSiteUserInfo._parse_user_torrent_seeding_info = _ORIG["ipt_seeding"]  # type: ignore[method-assign]
+        self._active_patches = []
