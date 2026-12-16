@@ -1,20 +1,24 @@
-# MoviePilot SiteParserFix
+# MoviePilot PT 站點統計修復 (`SiteParserFix`)
 
-MoviePilot v3 plugin (**PT站点统计修复 (TL/IPT)**) that repairs `siteuserdata` statistics and seeding distribution (`做種分佈`) for **TorrentLeech** and **IPTorrents** in memory—without modifying core MoviePilot container files.
+MoviePilot v3 插件，於執行階段透過記憶體熱補丁修復 **TorrentLeech** 與 **IPTorrents** 的站點統計與做種分佈解析，無需修改核心容器檔案。
 
-## What It Fixes
+## 修復內容
 
-- **IPT Schema Routing (`Ipt` -> `IPTorrents`)**: Maps `schema="Ipt"` cleanly to `IptSiteUserInfo` so IPT statistics save to `siteuserdata`.
-- **TorrentLeech Duplicate `PHPSESSID` Session Conflict**: Clears `requests.Session` cookies between homepage, profile detail, and seeding requests so `/profile/{userid}/view` and `/profile/{userid}/seeding` do not bounce to Login.
-- **IPTorrents Redesigned Profile & Peers Table**:
-  - Parses `user_level` (`span.upf-class`) and `join_at` (`//span[contains(., "Joined")]//time/@datetime`) with legacy fallback.
-  - Parses paginated `/peers?u={userid}&p=N` seeding rows (`Seeding` count, `seeding_size`, and `[0, size_bytes]` entries for `做種分佈`).
-  - Disables legacy `index.php` and `messages.php` fetches that triggered `HTTP 404` warnings.
+- **IPT Schema 對應（`Ipt` → `IPTorrents`）**：修正 `schema="Ipt"` 無法對應解析器導致未寫入 `siteuserdata` 的問題。
+- **TorrentLeech 重複 `PHPSESSID` 工作階段衝突**：於首頁、資料頁與做種頁請求之間清除 `requests.Session` Cookie，避免被導向登入頁而出現 `0.00 B`。
+- **IPTorrents 新版資料頁與做種分佈解析**：
+  - 支援新版 `user_level`（`span.upf-class`）與 `join_at`（`Joined //time/@datetime`），保留舊版回退邏輯。
+  - 解析 `/peers?u={userid}&p=N` 分頁做種列表，正確統計 `seeding` 數量、`seeding_size` 與 `做種分佈`（`seeding_info`）。
+  - 停用會觸發 `HTTP 404` 警告的舊版 `index.php` 與 `messages.php` 請求。
 
-## Install in MoviePilot v3
+停用或移除插件後即恢復 MoviePilot 原生解析器行為。
 
-Add this repository URL to MoviePilot `PLUGIN_MARKET`:
+## 安裝方式
+
+於 MoviePilot **設定 → 系統 → 進階設定 → 插件市場倉庫 (`PLUGIN_MARKET`)** 加入：
+
 ```text
 https://github.com/fAfaqewfqaf/MoviePilot-SiteParserFix/
 ```
-Then open **插件 → 插件市場**, install **`SiteParserFix`**, and enable it.
+
+接著前往 **插件 → 插件市場** 搜尋 **「PT 站點統計修復」** 並安裝啟用即可。
