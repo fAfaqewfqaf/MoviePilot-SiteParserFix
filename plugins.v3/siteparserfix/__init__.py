@@ -17,19 +17,28 @@ from app.sdk.logging import logger
 _ORIG: Dict[str, Any] = {}
 
 
+def _unwrap_orig(fn: Any) -> Any:
+    while getattr(fn, "_siteparserfix_wrapped", False):
+        nxt = getattr(fn, "__wrapped__", None)
+        if nxt is None or nxt is fn:
+            break
+        fn = nxt
+    return fn
+
+
 def _capture_originals() -> None:
     if "indexer_refresh" not in _ORIG:
-        _ORIG["indexer_refresh"] = IndexerModule.refresh_userdata
+        _ORIG["indexer_refresh"] = _unwrap_orig(IndexerModule.refresh_userdata)
     if "tl_site_page" not in _ORIG:
-        _ORIG["tl_site_page"] = TorrentLeechSiteUserInfo._parse_site_page
+        _ORIG["tl_site_page"] = _unwrap_orig(TorrentLeechSiteUserInfo._parse_site_page)
     if "tl_detail" not in _ORIG:
-        _ORIG["tl_detail"] = TorrentLeechSiteUserInfo._parse_user_detail_info
+        _ORIG["tl_detail"] = _unwrap_orig(TorrentLeechSiteUserInfo._parse_user_detail_info)
     if "ipt_site_page" not in _ORIG:
-        _ORIG["ipt_site_page"] = IptSiteUserInfo._parse_site_page
+        _ORIG["ipt_site_page"] = _unwrap_orig(IptSiteUserInfo._parse_site_page)
     if "ipt_detail" not in _ORIG:
-        _ORIG["ipt_detail"] = IptSiteUserInfo._parse_user_detail_info
+        _ORIG["ipt_detail"] = _unwrap_orig(IptSiteUserInfo._parse_user_detail_info)
     if "ipt_seeding" not in _ORIG:
-        _ORIG["ipt_seeding"] = IptSiteUserInfo._parse_user_torrent_seeding_info
+        _ORIG["ipt_seeding"] = _unwrap_orig(IptSiteUserInfo._parse_user_torrent_seeding_info)
 
 
 class SiteParserFix(_PluginBase):
@@ -40,7 +49,7 @@ class SiteParserFix(_PluginBase):
     # 插件圖標
     plugin_icon = "https://raw.githubusercontent.com/fAfaqewfqaf/MoviePilot-SiteParserFix/main/icons/siteparserfix.svg"
     # 插件版本
-    plugin_version = "1.0.2"
+    plugin_version = "1.0.3"
     # 插件作者
     plugin_author = "fAfaqewfqaf"
     # 作者主頁
@@ -101,6 +110,7 @@ class SiteParserFix(_PluginBase):
                     site = {**site, "schema": "IPTorrents"}
             return orig_refresh(mod_self, site)
 
+        wrapped_refresh._siteparserfix_wrapped = True  # type: ignore[attr-defined]
         IndexerModule.refresh_userdata = wrapped_refresh  # type: ignore[method-assign]
 
     @staticmethod
@@ -124,6 +134,8 @@ class SiteParserFix(_PluginBase):
             _clear_session_cookies(parser_self)
             orig_detail(parser_self, html_text)
 
+        wrapped_site_page._siteparserfix_wrapped = True  # type: ignore[attr-defined]
+        wrapped_detail._siteparserfix_wrapped = True  # type: ignore[attr-defined]
         TorrentLeechSiteUserInfo._parse_site_page = wrapped_site_page  # type: ignore[method-assign]
         TorrentLeechSiteUserInfo._parse_user_detail_info = wrapped_detail  # type: ignore[method-assign]
 
@@ -193,9 +205,13 @@ class SiteParserFix(_PluginBase):
                         parser_self.seeding_size = page_seeding_size
                         parser_self.seeding_info = page_seeding_info
                     else:
-                        parser_self.seeding += page_seeding
-                        parser_self.seeding_size += page_seeding_size
-                        parser_self.seeding_info.extend(page_seeding_info)
+                        parser_self.seeding = (parser_self.seeding or 0) + page_seeding
+                        parser_self.seeding_size = (parser_self.seeding_size or 0) + page_seeding_size
+                        existing_info = getattr(parser_self, "seeding_info", None)
+                        if isinstance(existing_info, list):
+                            existing_info.extend(page_seeding_info)
+                        else:
+                            parser_self.seeding_info = page_seeding_info
 
                     if parser_self._ipt_seeding_pages < 20:
                         next_links = html.xpath('//a[normalize-space()="Next"]/@href')
@@ -203,7 +219,8 @@ class SiteParserFix(_PluginBase):
                             href = next_links[0].strip()
                             if href.startswith("?"):
                                 qs = href[1:]
-                                return f"peers?{qs}" if "u=" in qs else f"peers?u={parser_self.userid}&{qs}"
+                                uid = getattr(parser_self, "userid", None)
+                                return f"peers?{qs}" if ("u=" in qs or not uid) else f"peers?u={uid}&{qs}"
                             return href
                     return None
             finally:
@@ -211,6 +228,9 @@ class SiteParserFix(_PluginBase):
                     del html
             return orig_seeding(parser_self, html_text, multi_page=multi_page)
 
+        wrapped_site_page._siteparserfix_wrapped = True  # type: ignore[attr-defined]
+        wrapped_detail._siteparserfix_wrapped = True  # type: ignore[attr-defined]
+        wrapped_seeding._siteparserfix_wrapped = True  # type: ignore[attr-defined]
         IptSiteUserInfo._parse_site_page = wrapped_site_page  # type: ignore[method-assign]
         IptSiteUserInfo._parse_user_detail_info = wrapped_detail  # type: ignore[method-assign]
         IptSiteUserInfo._parse_user_torrent_seeding_info = wrapped_seeding  # type: ignore[method-assign]
