@@ -1,0 +1,15 @@
+{
+  "SiteParserFix": {
+    "name": "PT站点统计修复 (TL/IPT)",
+    "description": "运行时修复 TorrentLeech 会话 Cookie 冲突与 IPTorrents schema 及新版页面统计/做种分布解析。",
+    "labels": "站点,工具",
+    "version": "1.0.0",
+    "icon": "statistic.png",
+    "author": "fAfaqewfqaf",
+    "level": 1,
+    "v3": true,
+    "history": {
+      "v1.0.0": "初始版本：支持 TorrentLeech 会话 Cookie 修复及 IPTorrents schema/资料页/分页做种分布修复。"
+    }
+  }
+}
